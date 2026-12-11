@@ -12,8 +12,7 @@ Budget allocation (highest priority = last to be truncated):
 
 import logging
 
-import tiktoken
-
+from backend.token_counter import get_encoding
 from config import (
     CODEBASE_MAP_MAX_TOKENS,
     LONG_TERM_MEMORY_MAX_TOKENS,
@@ -22,7 +21,7 @@ from config import (
 
 logger = logging.getLogger(__name__)
 
-_ENC = tiktoken.get_encoding("cl100k_base")
+_ENC = get_encoding()
 
 _SYSTEM_TEMPLATE = (
     # ── Identity (must be stated first and unambiguously) ──────────────────

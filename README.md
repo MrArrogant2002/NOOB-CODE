@@ -36,8 +36,8 @@ ollama pull qwen2.5-coder:7b
 ## Setup
 
 ```bash
-git clone <this-repo-url>
-cd Self-Debugging-Coding-Agent
+git clone https://github.com/MrArrogant2002/NOOB-CODE.git
+cd NOOB-CODE
 python setup.py
 ```
 
@@ -123,6 +123,21 @@ Backend constants (override via environment variables, same names as in `config.
 - Every task is protected by a git stash checkpoint before the first file write, so a crash mid-edit can be fully rolled back.
 - The session token (`data/.session_token`) prevents other local processes from connecting to your backend.
 
+### Self-debugging loop
+
+The `agent/` package is the research core: **generate → execute → classify → repair**.
+
+1. `generator.py` writes code (and tests) with `PRIMARY_MODEL`, falling back once to `FALLBACK_MODEL` (`codellama:7b`) if the primary call fails.
+2. `sandbox/executor.py` runs it in a Docker container (`python:3.11-slim`, 256 MB, `TIMEOUT_SECONDS`).
+3. `classifier.py` sorts each failure into one of five categories: `SyntaxError`, `RuntimeError`, `LogicError`, `TimeoutError`, `ImportError`. Cheap regex rules decide first; the LLM is asked only when the rules can't.
+4. `repairer.py` applies a repair prompt written for that category, then the loop runs again, up to `MAX_ITERATIONS` (default 5).
+
+Every iteration is logged to SQLite (`DB_PATH`), so per-category metrics can be computed later. `eval/benchmark.py` runs the same loop over HumanEval and MBPP (graded with held-out asserts), and `eval/metrics.py` computes pass@k, average iterations to fix and classification accuracy.
+
+### Token counting
+
+Context budgets use tiktoken's `cl100k_base` encoding as an approximation for all local model families. tiktoken downloads that vocab (about 1.7 MB) the first time it runs and caches it. On a machine that has never been online, the backend now falls back to an approximate count of 4 characters per token and logs a warning instead of failing to start. To get exact counts offline, run the backend once with internet, or copy the vocab into a folder and point `TIKTOKEN_CACHE_DIR` at it.
+
 ---
 
 ## Running tests
@@ -131,7 +146,7 @@ Backend constants (override via environment variables, same names as in `config.
 pytest tests/ -v
 ```
 
-All backend tests run without Ollama, Docker, or VS Code — external calls are mocked.
+All backend tests run without Ollama, Docker, or VS Code — external calls are mocked. They also pass with no internet: if the tiktoken vocab isn't cached, token counts use the offline approximation described above.
 
 ---
 

@@ -27,10 +27,10 @@ def _patch_db(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(sm, "_SESSIONS_DB", str(tmp_path / "sessions.db"))
 
 
-def _encode(text: str) -> list[int]:
-    import tiktoken
+def _encode(text: str) -> list:
+    from backend.token_counter import get_encoding
 
-    return tiktoken.get_encoding("cl100k_base").encode(text, disallowed_special=())
+    return get_encoding().encode(text, disallowed_special=())
 
 
 # ---------------------------------------------------------------------------
@@ -124,7 +124,9 @@ def test_working_memory_oldest_exchange_dropped_first() -> None:
 
 def test_working_memory_build_context_stays_in_token_budget() -> None:
     """build_context() trims recent messages so total token usage ≤ 85% of budget."""
-    context_length = 512
+    # Large enough for the system prompt under either encoder (exact tiktoken
+    # or the offline approximation), small enough that trimming must happen.
+    context_length = 2048
     wm = WorkingMemory(repo_root="/tmp/project")
     long_msg = "A" * 300  # forces budget pressure
     for _ in range(20):
