@@ -14,6 +14,8 @@ Provides a Claude Code-style interface with:
 - `@file` mentions in the chat to attach file content to the task
 - One-command keyboard shortcuts (`Ctrl+Shift+N` new task, `Ctrl+Shift+D` debug fix)
 
+For a full walkthrough of the code (architecture, every module, data flow, how to test it by hand), read [PROJECT_GUIDE.md](PROJECT_GUIDE.md).
+
 ---
 
 ## Prerequisites
@@ -89,10 +91,10 @@ All settings are available under **Settings → NOOB CODE** or via `noobCode.*` 
 | `noobCode.backendPort` | `7867` | Port for the local backend server |
 | `noobCode.permissionMode` | `ask` | `ask` / `auto-approve` / `yolo` |
 | `noobCode.planModeDefault` | `false` | Start every task in plan mode |
-| `noobCode.ollamaUrl` | `http://localhost:11434/v1` | Ollama base URL |
-| `noobCode.dockerEnabled` | `true` | Use Docker sandbox for code execution |
-| `noobCode.maxContextTokens` | `0` | Override context window size (0 = auto-detect) |
-| `noobCode.gpuLayers` | `-1` | Ollama GPU layers (-1 = auto) |
+| `noobCode.ollamaUrl` | `http://localhost:11434/v1` | Ollama base URL. Passed to the backend as `OLLAMA_BASE_URL` when the extension starts it (restart VS Code after changing it) |
+| `noobCode.maxContextTokens` | `0` | Override the context window sent with every task (0 = ask Ollama, falling back to 4096) |
+| `noobCode.dockerEnabled` | `true` | Not used yet: shell commands and tests always run in Docker |
+| `noobCode.gpuLayers` | `-1` | Not used yet: set GPU layers in Ollama itself (for example a Modelfile `num_gpu`) |
 
 Backend constants (override via environment variables, same names as in `config.py`):
 
@@ -120,7 +122,8 @@ Backend constants (override via environment variables, same names as in `config.
 
 - The extension is pure UI — all intelligence is in the backend.
 - The backend streams LLM tokens over WebSocket in real time.
-- Every task is protected by a git stash checkpoint before the first file write, so a crash mid-edit can be fully rolled back.
+- Before the first file write of a task, the backend saves a git stash checkpoint of your uncommitted work and immediately re-applies it, so your files stay as they were and the agent's edits can be rolled back later (`backend/checkpoint.py: restore_latest_checkpoint`). Only the newest `CHECKPOINT_KEEP_LAST` checkpoints are kept. The workspace must be a git repository with at least one commit.
+- `deny` rules in `.noob-code/permissions.json` apply in every permission mode, including yolo.
 - The session token (`data/.session_token`) prevents other local processes from connecting to your backend.
 
 ### Self-debugging loop

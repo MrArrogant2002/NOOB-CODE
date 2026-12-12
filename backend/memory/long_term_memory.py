@@ -5,6 +5,7 @@ past decisions and appends compact notes after each task, building a
 growing knowledge base about the project's conventions and constraints.
 """
 
+import asyncio
 import logging
 from pathlib import Path
 
@@ -67,7 +68,9 @@ async def update_after_task(
         "(starting with -), no other text."
     )
     try:
-        new_notes = call_ollama([{"role": "user", "content": prompt}], model=model)
+        new_notes = await asyncio.to_thread(
+            call_ollama, [{"role": "user", "content": prompt}], model=model
+        )
         if new_notes.strip():
             append(workspace_path, new_notes)
             logger.info("Long-term memory updated for %s", workspace_path)

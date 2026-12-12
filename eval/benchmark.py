@@ -61,12 +61,27 @@ def load_mbpp() -> list[dict[str, Any]]:
 
 
 def _humaneval_check_program(problem: dict[str, Any], candidate_code: str) -> str:
+    # Models often answer with just the function body or drop the prompt's imports;
+    # in that case prepend the original prompt (signature + imports + docstring).
+    if f"def {problem['entry_point']}" not in candidate_code:
+        candidate_code = problem["prompt"] + candidate_code
     return f"{candidate_code}\n{problem['test']}\ncheck({problem['entry_point']})\n"
 
 
 def _mbpp_check_program(problem: dict[str, Any], candidate_code: str) -> str:
     asserts = "\n".join(problem["test_list"])
-    return f"{candidate_code}\n{asserts}\n"
+    setup = problem.get("test_setup_code") or ""
+    return f"{setup}\n{candidate_code}\n{asserts}\n"
+
+
+def _mbpp_statement(problem: dict[str, Any]) -> str:
+    """MBPP prompt in the style of the original paper: task text plus its tests.
+
+    The text alone never names the function the asserts call (e.g. `remove_Occ`),
+    so without the tests almost every sample fails with a NameError.
+    """
+    tests = "\n".join(problem["test_list"])
+    return f"{problem['text']}\nYour code should pass these tests:\n{tests}"
 
 
 def _init_results_table(conn: sqlite3.Connection) -> None:
@@ -102,6 +117,8 @@ def _run_one_sample(
         else:
             error_type = classify_error(outcome["stderr"], outcome["stdout"], "", "")
 
+        if iteration == MAX_ITERATIONS:
+            break
         code = repair_code(statement, code, error_type, outcome["stderr"])
 
     return False, MAX_ITERATIONS, error_type
@@ -126,7 +143,9 @@ def run_benchmark(
     try:
         for problem in problems:
             task_id = str(problem["task_id"])
-            statement = problem["prompt"] if dataset == "humaneval" else problem["text"]
+            statement = (
+                problem["prompt"] if dataset == "humaneval" else _mbpp_statement(problem)
+            )
 
             passed = 0
             iterations: list[int] = []

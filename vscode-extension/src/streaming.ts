@@ -45,6 +45,8 @@ export interface TaskParams {
   allow_test_edits?: boolean;
   permission_mode?: string;
   file_mentions?: string[];
+  /** 0 = ask the backend to detect the model's context window. */
+  max_context_tokens?: number;
 }
 
 export class NoobCodeClient {
@@ -83,6 +85,16 @@ export class NoobCodeClient {
 
   sendTask(params: TaskParams): void {
     this._send({ type: "task", ...params });
+  }
+
+  /** Export a session to Markdown. Without a session id the backend uses the workspace's latest one. */
+  exportSession(outputPath: string, workspace: string, sessionId?: string): void {
+    this._send({
+      type: "export_session",
+      output_path: outputPath,
+      workspace,
+      session_id: sessionId,
+    });
   }
 
   sendApproval(requestId: string, decision: "approve" | "reject" | "approve_all"): void {

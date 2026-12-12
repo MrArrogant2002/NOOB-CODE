@@ -25,6 +25,9 @@ _RULE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bIndentationError\b"), "SyntaxError"),
     (re.compile(r"\b(?:ImportError|ModuleNotFoundError)\b"), "ImportError"),
     (re.compile(r"\bTimeoutError\b"), "TimeoutError"),
+    # A failed assert (HumanEval/MBPP checks, pytest) means the code ran but gave
+    # the wrong answer, so it gets the LogicError repair prompt, not RuntimeError.
+    (re.compile(r"\bAssertionError\b"), "LogicError"),
 ]
 
 _CLASSIFY_SYSTEM_PROMPT = (

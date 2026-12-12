@@ -244,6 +244,11 @@ class ToolBox:
         original_code = target.read_text(encoding="utf-8")
         problem = self.task or "Fix the code so it behaves correctly."
         repaired_code = repair_code(problem, original_code, error_type, evidence)
+        if not repaired_code.strip():
+            return (
+                f"classified failure as {error_type}, but the model returned no code; "
+                f"{path} was left unchanged."
+            )
         target.write_text(repaired_code, encoding="utf-8")
         return f"classified failure as {error_type}; applied a repair to {path}. Re-run '{command}' to verify."
 

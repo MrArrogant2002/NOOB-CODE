@@ -43,9 +43,23 @@ def parse_tool_call(content: str) -> ToolCall | None:
     for candidate in candidates:
         parsed = _parse_json_object(candidate.strip())
         if parsed is not None and "name" in parsed and "arguments" in parsed:
-            return ToolCall(name=parsed["name"], arguments=parsed["arguments"])
+            return ToolCall(
+                name=str(parsed["name"]), arguments=_as_arguments(parsed["arguments"])
+            )
 
     return None
+
+
+def _as_arguments(value: object) -> dict:
+    """Normalise `arguments` to a dict.
+
+    OpenAI-style calls send arguments as a JSON *string*; anything that is not
+    an object (null, a list, plain text) becomes {} so callers can rely on
+    `.get()` and `**arguments` without crashing.
+    """
+    if isinstance(value, str):
+        value = _try_json_loads(value)
+    return value if isinstance(value, dict) else {}
 
 
 def _parse_json_object(text: str) -> dict | None:

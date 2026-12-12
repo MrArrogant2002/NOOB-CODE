@@ -23,6 +23,7 @@ import { ChildProcess, spawn } from "child_process";
 import { NoobCodeClient } from "./streaming";
 import { NoobCodePanel } from "./panel";
 import { registerDiffProvider } from "./diff";
+import { readSettings } from "./settings";
 
 let backendProcess: ChildProcess | undefined;
 let outputChannel: vscode.OutputChannel;
@@ -71,8 +72,8 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.showWarningMessage("NOOB CODE: Open a file first.");
         return;
       }
-      const filePath = editor.document.fileName;
-      const relPath = path.basename(filePath);
+      // Path relative to the workspace root, so debug_fix finds files in subfolders.
+      const relPath = vscode.workspace.asRelativePath(editor.document.uri, false);
       // Open the panel and pre-send the debug task
       vscode.commands.executeCommand("workbench.view.extension.noob-code-container");
       panelProvider?.sendTask({
@@ -90,8 +91,9 @@ export function activate(context: vscode.ExtensionContext): void {
         defaultUri: vscode.Uri.file("noob-code-session.md"),
         filters: { Markdown: ["md"] },
       });
-      if (uri && client.isConnected()) {
-        client["_send"]?.({ type: "export_session", output_path: uri.fsPath });
+      const ws = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      if (uri && ws && client.isConnected()) {
+        client.exportSession(uri.fsPath, ws, panelProvider?.sessionId);
         vscode.window.showInformationMessage(`NOOB CODE: Exporting session to ${uri.fsPath}`);
       }
     }),
@@ -175,7 +177,11 @@ function startBackend(context: vscode.ExtensionContext, port: number): ChildProc
   const proc = spawn(
     python,
     ["-m", "uvicorn", "backend.server:app", "--host", "127.0.0.1", "--port", String(port)],
-    { cwd: projectRoot, env: { ...process.env } }
+    {
+      cwd: projectRoot,
+      // Pass the ollamaUrl setting to the backend (config.py reads OLLAMA_BASE_URL).
+      env: { ...process.env, OLLAMA_BASE_URL: readSettings().ollamaUrl },
+    }
   );
 
   proc.stdout?.on("data", (d: Buffer) => outputChannel.append(d.toString()));
