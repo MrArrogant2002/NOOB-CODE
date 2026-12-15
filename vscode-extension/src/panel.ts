@@ -63,6 +63,11 @@ export class NoobCodePanel implements vscode.WebviewViewProvider {
 
   // ── Called by extension.ts commands ──────────────────────────────────────
 
+  /** The session the panel is currently showing, if any. */
+  get sessionId(): string | undefined {
+    return this.currentSessionId;
+  }
+
   /** Prefill task from outside (e.g. debugFix command). */
   prefillTask(task: string): void {
     this._post({ type: "prefill_task", task });
@@ -78,6 +83,7 @@ export class NoobCodePanel implements vscode.WebviewViewProvider {
       plan_mode: s.planModeDefault,
       permission_mode: s.permissionMode,
       session_id: this.currentSessionId,
+      max_context_tokens: s.maxContextTokens,
       ...overrides,
     });
   }
@@ -98,6 +104,7 @@ export class NoobCodePanel implements vscode.WebviewViewProvider {
           permission_mode: s.permissionMode,
           session_id: this.currentSessionId,
           file_mentions: msg.file_mentions as string[] | undefined,
+          max_context_tokens: s.maxContextTokens,
         });
         break;
       }

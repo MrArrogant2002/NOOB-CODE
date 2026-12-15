@@ -5,17 +5,17 @@ past decisions and appends compact notes after each task, building a
 growing knowledge base about the project's conventions and constraints.
 """
 
+import asyncio
 import logging
 from pathlib import Path
 
-import tiktoken
-
+from backend.token_counter import get_encoding
 from config import LONG_TERM_MEMORY_MAX_TOKENS
 
 logger = logging.getLogger(__name__)
 
 _MEMORY_FILE = ".noob-code/memory.md"
-_ENC = tiktoken.get_encoding("cl100k_base")
+_ENC = get_encoding()
 
 
 def _path(workspace_path: str) -> Path:
@@ -68,7 +68,9 @@ async def update_after_task(
         "(starting with -), no other text."
     )
     try:
-        new_notes = call_ollama([{"role": "user", "content": prompt}], model=model)
+        new_notes = await asyncio.to_thread(
+            call_ollama, [{"role": "user", "content": prompt}], model=model
+        )
         if new_notes.strip():
             append(workspace_path, new_notes)
             logger.info("Long-term memory updated for %s", workspace_path)

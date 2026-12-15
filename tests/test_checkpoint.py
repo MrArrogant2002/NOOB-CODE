@@ -62,14 +62,30 @@ def test_create_checkpoint_with_changes(tmp_path) -> None:
     assert "noob-code checkpoint" in checkpoints[0]
 
 
+def test_checkpoint_keeps_uncommitted_work_in_place(tmp_path) -> None:
+    _init_git_repo(tmp_path)
+    (tmp_path / "README.md").write_text("my unsaved edit")
+    (tmp_path / "new_file.py").write_text("print('hello')")
+    assert create_checkpoint(str(tmp_path)) is not None
+    # The checkpoint must not take the user's work out of the working tree.
+    assert (tmp_path / "README.md").read_text() == "my unsaved edit"
+    assert (tmp_path / "new_file.py").read_text() == "print('hello')"
+
+
 def test_restore_latest_checkpoint(tmp_path) -> None:
     _init_git_repo(tmp_path)
     (tmp_path / "new_file.py").write_text("print('hello')")
     create_checkpoint(str(tmp_path))
-    assert not (tmp_path / "new_file.py").exists()  # stash removed the file
+    # The agent then edits and creates files...
+    (tmp_path / "new_file.py").write_text("print('agent edit')")
+    (tmp_path / "README.md").write_text("agent changed this")
+    (tmp_path / "agent_tmp.py").write_text("x = 1")
     restored = restore_latest_checkpoint(str(tmp_path))
     assert restored
-    assert (tmp_path / "new_file.py").exists()  # restored
+    # ...and restore puts the workspace back exactly as it was at the checkpoint.
+    assert (tmp_path / "new_file.py").read_text() == "print('hello')"
+    assert (tmp_path / "README.md").read_text() == "init"
+    assert not (tmp_path / "agent_tmp.py").exists()
 
 
 def test_cleanup_old_checkpoints(tmp_path) -> None:

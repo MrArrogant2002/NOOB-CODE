@@ -60,11 +60,13 @@ def test_run_agent_fails_after_max_iterations(tmp_path, monkeypatch) -> None:
         patch.object(loop, "generate_code", return_value="broken code"),
         patch.object(loop, "execute_code", side_effect=_execute_runtime_failure),
         patch.object(loop, "classify_error", return_value="RuntimeError"),
-        patch.object(loop, "repair_code", return_value="still broken"),
+        patch.object(loop, "repair_code", return_value="still broken") as repair,
     ):
         result = loop.run_agent("add two numbers", "4", max_iterations=2)
 
     assert result["success"] is False
     assert result["iterations"] == 2
-    assert result["final_code"] == "still broken"
+    assert result["final_code"] == "still broken"  # the code that was last executed
     assert len(result["logs"]) == 2
+    # No repair after the final attempt: it would never be run or checked.
+    assert repair.call_count == 1

@@ -9,13 +9,12 @@ import logging
 import re
 from pathlib import Path
 
-import tiktoken
-
+from backend.token_counter import get_encoding
 from config import CODEBASE_MAP_MAX_TOKENS, INDEXER_MAX_FILE_SIZE_BYTES
 
 logger = logging.getLogger(__name__)
 
-_ENC = tiktoken.get_encoding("cl100k_base")
+_ENC = get_encoding()
 
 # Per-extension: list of (pattern, group_index_or_0_for_full_match)
 _PATTERNS: dict[str, list[re.Pattern[str]]] = {

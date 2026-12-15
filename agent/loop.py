@@ -157,6 +157,11 @@ def run_agent(
                     "logs": logs,
                 }
 
+            if iteration == max_iterations:
+                # Out of attempts: return the code that was actually executed,
+                # not an unexecuted repair (which would also cost an LLM call).
+                break
+
             traceback_text = result["stderr"] or (
                 f"Expected:\n{expected_output}\nActual:\n{result['stdout']}"
             )

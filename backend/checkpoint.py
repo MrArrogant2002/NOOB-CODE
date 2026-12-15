@@ -36,8 +36,35 @@ def create_checkpoint(workspace_path: str) -> str | None:
             "Checkpoint skipped (%s): %s", workspace_path, result.stdout.strip()
         )
         return None
+    # `git stash push` also clears those changes from the working tree. Put them
+    # straight back so the user's uncommitted work stays where it was; the stash
+    # entry remains as the checkpoint.
+    applied = _git(workspace_path, "stash", "apply", "--index", "stash@{0}")
+    if applied.returncode != 0:
+        logger.error(
+            "Checkpoint stashed but could not be re-applied; your changes are safe in "
+            "'git stash list' (%s): %s",
+            label,
+            applied.stderr.strip(),
+        )
+        raise RuntimeError(
+            "checkpoint could not restore the working tree; run `git stash apply` "
+            "to get your changes back"
+        )
     logger.info("Checkpoint created: %s", label)
+    cleanup_old_checkpoints(workspace_path)
     return result.stdout.strip()
+
+
+def _git(workspace_path: str, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", *args],
+        cwd=workspace_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
 
 
 def list_checkpoints(workspace_path: str) -> list[str]:
@@ -56,20 +83,21 @@ def list_checkpoints(workspace_path: str) -> list[str]:
 
 
 def restore_latest_checkpoint(workspace_path: str) -> bool:
-    """Pop the most recent NOOB CODE stash. Returns True on success."""
+    """Roll the workspace back to the most recent NOOB CODE checkpoint.
+
+    Discards every change made since the checkpoint (tracked edits and new
+    untracked files, ignored files are kept), then re-applies the checkpoint.
+    The stash entry is kept, so the same checkpoint can be restored again.
+    Returns True on success.
+    """
     checkpoints = list_checkpoints(workspace_path)
     if not checkpoints:
         logger.info("No checkpoints to restore in %s", workspace_path)
         return False
     stash_ref = checkpoints[0].split(":")[0].strip()
-    result = subprocess.run(
-        ["git", "stash", "pop", stash_ref],
-        cwd=workspace_path,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    _git(workspace_path, "reset", "--hard", "HEAD")
+    _git(workspace_path, "clean", "-fd")
+    result = _git(workspace_path, "stash", "apply", "--index", stash_ref)
     if result.returncode == 0:
         logger.info("Restored checkpoint %s", stash_ref)
         return True

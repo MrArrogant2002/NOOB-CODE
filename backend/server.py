@@ -159,21 +159,60 @@ async def list_models() -> JSONResponse:
 
 
 @app.get("/resolve_file")
-async def resolve_file(name: str, workspace: str = "") -> JSONResponse:
+async def resolve_file(name: str, workspace: str = "", token: str = "") -> JSONResponse:
     """Best-effort file resolution for @mention expansion.
 
     Walks the workspace tree and returns the first file whose name or
     relative path matches (case-insensitive).  Returns {"path": null} if
-    not found.
+    not found. Needs the session token, like the WebSocket, because it
+    reveals file names.
     """
+    if token != _SESSION_TOKEN:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
     if not workspace:
         workspace = os.getcwd()
-    tree = await asyncio.to_thread(build_file_tree, workspace)
-    lower = name.lower()
-    for rel in tree.splitlines():
-        if rel.lower().endswith(lower) or lower in rel.lower():
-            return JSONResponse({"path": rel, "abs": os.path.join(workspace, rel)})
-    return JSONResponse({"path": None})
+    rel = await asyncio.to_thread(_find_in_tree, workspace, name)
+    if rel is None:
+        return JSONResponse({"path": None})
+    return JSONResponse({"path": rel, "abs": os.path.join(workspace, rel)})
+
+
+def _find_in_tree(workspace: str, name: str) -> str | None:
+    tree = build_file_tree(workspace)
+    lower = name.lower().replace("\\", "/")
+    rels = [line.strip() for line in tree.splitlines() if line.strip()]
+    for rel in rels:  # exact relative path or file name first
+        r = rel.lower()
+        if r == lower or r.endswith("/" + lower):
+            return rel
+    for rel in rels:
+        if lower in rel.lower():
+            return rel
+    return None
+
+
+_MENTION_MAX_CHARS = 20_000
+
+
+def _expand_file_mentions(workspace: str, mentions: list[str]) -> str:
+    """Return the text of each @mentioned file, confined to the workspace."""
+    root = os.path.realpath(workspace)
+    blocks: list[str] = []
+    for name in mentions[:10]:
+        rel = name if os.path.isfile(os.path.join(root, name)) else _find_in_tree(root, name)
+        if rel is None:
+            blocks.append(f"(@{name}: file not found)")
+            continue
+        full = os.path.realpath(os.path.join(root, rel))
+        if os.path.commonpath([root, full]) != root or not os.path.isfile(full):
+            blocks.append(f"(@{name}: outside the workspace, not attached)")
+            continue
+        with open(full, encoding="utf-8", errors="replace") as f:
+            text = f.read(_MENTION_MAX_CHARS + 1)
+        if len(text) > _MENTION_MAX_CHARS:
+            text = text[:_MENTION_MAX_CHARS] + "\n... (truncated)"
+        blocks.append(f'<file path="{os.path.relpath(full, root)}">\n{text}\n</file>')
+    return "\n\n".join(blocks)
 
 
 # ── WebSocket ─────────────────────────────────────────────────────────────────
@@ -312,7 +351,12 @@ async def websocket_endpoint(websocket: WebSocket, token: str = "") -> None:
                 await _send(websocket, {"type": "sessions_list", "sessions": sessions})
 
             elif msg_type == "export_session":
-                sid = msg.get("session_id", "")
+                sid = msg.get("session_id") or ""
+                ws_path = msg.get("workspace")
+                if not sid and ws_path:
+                    # No session id from the client: export the workspace's latest session.
+                    recent = await asyncio.to_thread(list_recent_sessions, ws_path, 1)
+                    sid = recent[0]["session_id"] if recent else ""
                 out = msg.get("output_path", f"noob-code-session-{sid[:8]}.md")
                 try:
                     await asyncio.to_thread(export_to_markdown, sid, out)
@@ -339,6 +383,11 @@ async def _run_task(websocket: WebSocket, conn: ConnectionState, msg: dict) -> N
     plan_mode = bool(msg.get("plan_mode", False))
     allow_test_edits = bool(msg.get("allow_test_edits", False))
     permission_mode = msg.get("permission_mode", "ask")  # ask | auto-approve | yolo
+    mentions = [m for m in (msg.get("file_mentions") or []) if isinstance(m, str)]
+    try:
+        max_context_override = int(msg.get("max_context_tokens") or 0)
+    except (TypeError, ValueError):
+        max_context_override = 0
 
     # Session
     session, is_resumed = await asyncio.to_thread(
@@ -374,9 +423,13 @@ async def _run_task(websocket: WebSocket, conn: ConnectionState, msg: dict) -> N
         allow_test_edits=allow_test_edits,
         conversation_history=raw_history,
     )
-    memory.add_user_message(task_text)
+    model_message = task_text
+    if mentions:
+        attached = await asyncio.to_thread(_expand_file_mentions, workspace, mentions)
+        model_message = f"{task_text}\n\nAttached files:\n{attached}"
+    memory.add_user_message(model_message)
 
-    context_length = await _get_context_length(model)
+    context_length = max_context_override or await _get_context_length(model)
     perms = await asyncio.to_thread(PermissionStore, workspace)
     toolbox = ToolBox(workspace, allow_test_edits=allow_test_edits, task=task_text)
     checkpoint_done = False
@@ -388,9 +441,10 @@ async def _run_task(websocket: WebSocket, conn: ConnectionState, msg: dict) -> N
             checkpoint_done = True
 
     try:
+        run_tools = True
         if plan_mode:
-            await _plan_mode(websocket, conn, memory, model, context_length)
-        else:
+            run_tools = await _plan_mode(websocket, conn, memory, model, context_length)
+        if run_tools:
             final = await _execute_mode(
                 websocket,
                 conn,
@@ -406,9 +460,7 @@ async def _run_task(websocket: WebSocket, conn: ConnectionState, msg: dict) -> N
             await asyncio.to_thread(append_message, session_id, "user", task_text)
             if final:
                 await asyncio.to_thread(append_message, session_id, "assistant", final)
-                await asyncio.to_thread(
-                    update_after_task, task_text, final, workspace, model
-                )
+                await update_after_task(task_text, final, workspace, model)
     except asyncio.CancelledError:
         pass  # Cancel message already sent by the cancel handler above
     except Exception as exc:
@@ -446,7 +498,13 @@ async def _execute_mode(
 
         content = await _stream_llm(websocket, messages, model)
         if not content:
-            break
+            # LLM error (already reported to the UI) or an empty reply: stop here
+            # instead of saving an error message as the task's answer.
+            await _send(
+                websocket,
+                {"type": "done", "final_answer": "Stopped: the model gave no answer."},
+            )
+            return None
 
         call = parse_tool_call(content)
 
@@ -458,6 +516,15 @@ async def _execute_mode(
         action_type = _ACTION_MAP.get(call.name, "ShellExec")
         perm_level = perms.check(action_type)
 
+        # A "deny" in the project's permissions.json applies in every mode;
+        # auto-approve and yolo only skip the interactive prompts.
+        if perm_level == "deny":
+            result_text = (
+                f"error: action '{call.name}' is denied by project permissions."
+            )
+            memory.add_exchange(content, result_text)
+            continue
+
         # ── Global override modes ──────────────────────────────────────────
         if permission_mode == "yolo":
             # Skip all gates including edit diffs
@@ -467,13 +534,6 @@ async def _execute_mode(
             pass
         else:
             # "ask" mode — interactive gates
-
-            if perm_level == "deny":
-                result_text = (
-                    f"error: action '{call.name}' is denied by project permissions."
-                )
-                memory.add_exchange(content, result_text)
-                continue
 
             # File-write gate: send edit_request and await approval
             if call.name in ("write_file", "edit_file", "debug_fix"):
@@ -540,8 +600,13 @@ async def _plan_mode(
     memory: WorkingMemory,
     model: str,
     context_length: int,
-) -> None:
-    """Generate a plan, show it to the user, and wait for plan_execute."""
+) -> bool:
+    """Generate a plan, show it to the user, and wait for plan_execute.
+
+    Returns True when the user clicked "Execute Plan"; the caller then runs the
+    normal tool loop with the same toolbox, permission mode and checkpoint as
+    a non-plan task, so plan mode gets the same safety gates.
+    """
     plan_memory = WorkingMemory(
         repo_root=memory.repo_root,
         long_term_notes=memory.long_term_notes,
@@ -574,34 +639,18 @@ async def _plan_mode(
         response = await asyncio.wait_for(fut, timeout=600.0)  # 10 min timeout
         if not response.get("execute"):
             await _send(websocket, {"type": "info", "message": "Plan cancelled."})
-            return
+            return False
     except asyncio.TimeoutError:
         await _send(
             websocket, {"type": "info", "message": "Plan timed out waiting for user."}
         )
-        return
+        return False
     finally:
         conn.pending.pop("__plan__", None)
 
-    # User confirmed: run the tool loop with the plan in working memory
+    # User confirmed: the plan steps are injected into the working memory context
     memory.task_plan = steps
-    # Re-use the same memory to execute (plan steps are now injected into context)
-    await _execute_mode(
-        websocket,
-        conn,
-        memory,
-        model,
-        context_length,
-        ToolBox(memory.repo_root, task=user_msg),
-        PermissionStore(memory.repo_root),
-        "ask",
-        _noop_checkpoint,
-        memory.repo_root,
-    )
-
-
-async def _noop_checkpoint() -> None:
-    pass
+    return True
 
 
 # ── Indexer cache + debounce ──────────────────────────────────────────────────
@@ -668,10 +717,35 @@ async def _request_edit_approval(
         )
         diff_text = "".join(diff_lines) if diff_lines else "(new file)"
 
-    elif tool_name in ("edit_file", "debug_fix"):
-        # Show the patch/action arguments as the diff
-        patch = arguments.get("patch", "") or arguments.get("new_content", "")
-        diff_text = patch or str(arguments)
+    elif tool_name == "edit_file":
+        try:
+            with open(abs_path, encoding="utf-8", errors="replace") as f:
+                old_content = f.read()
+        except OSError:
+            old_content = None
+        old_string = str(arguments.get("old_string", ""))
+        new_string = str(arguments.get("new_string", ""))
+        if old_content is not None and old_string and old_content.count(old_string) == 1:
+            new_content = old_content.replace(old_string, new_string)
+            diff_text = "".join(
+                difflib.unified_diff(
+                    old_content.splitlines(keepends=True),
+                    new_content.splitlines(keepends=True),
+                    fromfile=f"a/{file_path}",
+                    tofile=f"b/{file_path}",
+                )
+            )
+        else:
+            # The tool will reject this edit anyway; show what was asked.
+            diff_text = f"- {old_string}\n+ {new_string}"
+
+    elif tool_name == "debug_fix":
+        command = arguments.get("command", "pytest -q")
+        diff_text = (
+            f"debug_fix will run '{command}' and, if it fails, let the model rewrite "
+            f"{file_path}. The new content is not known until then; a checkpoint is "
+            "taken first so it can be rolled back."
+        )
 
     await _send(
         websocket,

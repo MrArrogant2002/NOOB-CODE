@@ -12,8 +12,7 @@ Budget allocation (highest priority = last to be truncated):
 
 import logging
 
-import tiktoken
-
+from backend.token_counter import get_encoding
 from config import (
     CODEBASE_MAP_MAX_TOKENS,
     LONG_TERM_MEMORY_MAX_TOKENS,
@@ -22,7 +21,7 @@ from config import (
 
 logger = logging.getLogger(__name__)
 
-_ENC = tiktoken.get_encoding("cl100k_base")
+_ENC = get_encoding()
 
 _SYSTEM_TEMPLATE = (
     # ── Identity (must be stated first and unambiguously) ──────────────────
@@ -121,8 +120,19 @@ class WorkingMemory:
             }
         )
         max_entries = WORKING_MEMORY_SLIDING_WINDOW * 2
-        if len(self._recent) > max_entries:
-            self._recent = self._recent[-max_entries:]
+        head, pairs = self._split_task()
+        if len(pairs) > max_entries:
+            # Drop the oldest exchanges but never the user's task message,
+            # otherwise long tasks lose track of what they were asked to do.
+            self._recent = head + pairs[-max_entries:]
+
+    def _split_task(self) -> tuple[list[dict], list[dict]]:
+        """Split _recent into ([task message], exchanges) when it starts with the task."""
+        if self._recent and self._recent[0]["role"] == "user" and not self._recent[
+            0
+        ]["content"].startswith("<tool_response>"):
+            return self._recent[:1], self._recent[1:]
+        return [], list(self._recent)
 
     def add_user_message(self, content: str) -> None:
         self._recent.append({"role": "user", "content": content})
@@ -177,20 +187,22 @@ class WorkingMemory:
         ]
 
         # --- Layer 7: current task tool exchanges (oldest pair dropped first) ---
-        recent = list(self._recent)
+        # The task message itself is pinned: it is trimmed only if nothing else is left.
+        task_msg, exchanges = self._split_task()
 
-        # Fit conv_hist + recent within budget; trim oldest conv_hist pairs first
-        combined = conv_hist + recent
-        while combined:
-            trial = messages + combined
-            used = sum(_tok(m.get("content") or "") for m in trial) + len(trial) * 4
-            if used <= int(context_length * 0.85):
-                break
-            if len(combined) >= 2:
-                combined = combined[2:]
-            else:
-                combined = []
-        messages.extend(combined)
+        def used(extra: list[dict]) -> int:
+            trial = messages + extra
+            return sum(_tok(m.get("content") or "") for m in trial) + len(trial) * 4
+
+        budget = int(context_length * 0.85)
+        # Trim oldest cross-task history first, then the oldest tool exchanges.
+        while conv_hist and used(conv_hist + task_msg + exchanges) > budget:
+            conv_hist = conv_hist[2:] if len(conv_hist) >= 2 else []
+        while exchanges and used(task_msg + exchanges) > budget:
+            exchanges = exchanges[2:] if len(exchanges) >= 2 else []
+        if task_msg and used(task_msg) > budget:
+            task_msg = []
+        messages.extend(conv_hist + task_msg + exchanges)
         return messages
 
     def needs_compression(self, context_length: int) -> bool:
